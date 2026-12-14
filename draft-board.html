@@ -152,7 +152,7 @@ td.pl{white-space:normal}
       <button data-m="bal" title="Weights 2027 / 2028 / 2029 at 45 / 32 / 23">Balanced</button>
       <button data-m="youth" title="Weights 2027 / 2028 / 2029 at 25 / 35 / 40">Youth</button>
     </div></div>
-  <div class="ctl"><label class="lbl" for="sync">Live sync</label><input id="sync" type="text" placeholder="Paste Sleeper draft link" autocomplete="off"><button class="btn" id="syncbtn" type="button">Go live</button><span id="syncst"></span></div>
+  <div class="ctl"><label class="lbl" for="sync">Live sync</label><input id="sync" type="text" placeholder="Paste Sleeper draft link" autocomplete="off"><button class="btn" id="syncbtn" type="button">Go live</button><button class="btn" id="syncnow" type="button" title="Check Sleeper for new picks right now">Refresh</button><span id="syncst"></span></div>
   <span class="spacer"></span>
   <button class="btn" id="undo">Undo pick</button>
   <button class="btn" id="reset">Reset</button>
@@ -461,22 +461,32 @@ function mapPick(x){
   return byId[pid]&&byId[pid].v?pid:null;
 }
 function syncStatus(txt,cls){var e=$('syncst');e.textContent=txt;e.className=cls||'';$('syncbtn').textContent=S.live?'Stop':'Go live';}
-function getJSON(u){return fetch(u,{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();});}
+/* Sleeper serves this feed through a cache that can lag a pick by 20-30 seconds. A unique query string on every request skips the cache. */
+function getJSON(u){return fetch(u+(u.indexOf('?')<0?'?':'&')+'_='+Date.now(),{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();});}
+var POLL_MS=2000,pollSeq=0,pollStart=0;
 function pollPicks(){
   if(!S.live)return;
+  var my=++pollSeq;pollStart=Date.now();clearTimeout(syncTimer);
   getJSON('https://api.sleeper.app/v1/draft/'+S.draftId+'/picks').then(function(list){
-    if(!S.live)return;
+    if(!S.live||my!==pollSeq)return;
+    pollStart=0;
     var arr=[];(list||[]).forEach(function(x){var i=(x.pick_no|0)-1;if(i>=0&&i<TOTAL)arr[i]=mapPick(x);});
     for(var i=0;i<arr.length;i++){if(arr[i]===undefined)arr[i]=null;}
     if(JSON.stringify(arr)!==JSON.stringify(S.picks)){S.picks=arr;save();render();}
     var d=new Date();syncStatus('Live: '+arr.length+' picks, checked '+d.toTimeString().slice(0,8),'on');
-    if(arr.length<TOTAL)syncTimer=setTimeout(pollPicks,3000);else{S.live=false;save();syncStatus('Draft complete','on');}
+    if(arr.length<TOTAL)syncTimer=setTimeout(pollPicks,POLL_MS);else{S.live=false;save();syncStatus('Draft complete','on');}
   }).catch(function(e){
-    if(!S.live)return;
+    if(!S.live||my!==pollSeq)return;
+    pollStart=0;
     if(e&&/^HTTP 4/.test(e.message||'')){S.live=false;save();syncStatus('Sleeper has no draft at that link. Copy the address from the draft page and try again.','err');return;}
-    if(LOCAL){syncStatus('No answer from Sleeper. Check your internet connection, or if this page is open inside Claude use www.djmapping.com/draft-board.html. Retrying.','err');syncTimer=setTimeout(pollPicks,8000);}
+    if(LOCAL){syncStatus('No answer from Sleeper. Check your internet connection, or if this page is open inside Claude use www.djmapping.com/draft-board.html. Retrying.','err');syncTimer=setTimeout(pollPicks,6000);}
     else{S.live=false;save();syncStatus(HOSTED_MSG,'err');}});
 }
+/* refresh at once: on the Refresh button, when you come back to this tab, and from a background ticker that browsers do not slow down in hidden tabs */
+function pollNow(force){if(!S.live)return;if(!force&&pollStart&&Date.now()-pollStart<8000)return;pollPicks();}
+document.addEventListener('visibilitychange',function(){if(!document.hidden)pollNow(true);});
+window.addEventListener('focus',function(){pollNow(false);});
+try{var tick=new Worker(URL.createObjectURL(new Blob(['setInterval(function(){postMessage(0)},'+POLL_MS+')'],{type:'text/javascript'})));tick.onmessage=function(){if(document.hidden)pollNow(false);};}catch(e){}
 function startSync(){
   var m=String($('sync').value||'').match(/(\d{12,24})/);
   if(!m){syncStatus('Paste the draft link first','err');return;}
@@ -488,6 +498,7 @@ function startSync(){
 }
 $('syncbtn').addEventListener('click',function(){if(S.live){S.live=false;clearTimeout(syncTimer);save();syncStatus('Stopped','');}else startSync();});
 $('sync').addEventListener('keydown',function(e){if(e.key==='Enter')startSync();});
+$('syncnow').addEventListener('click',function(){if(S.live)pollNow(true);else startSync();});
 if(S.draftId)$('sync').value=S.draftId;
 render();
 if(!LOCAL){S.live=false;syncStatus('Works at www.djmapping.com/draft-board.html','');}
